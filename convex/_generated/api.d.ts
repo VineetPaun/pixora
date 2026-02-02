@@ -8,6 +8,10 @@
  * @module
  */
 
+import type * as canvases from "../canvases.js";
+import type * as generation from "../generation.js";
+import type * as http from "../http.js";
+import type * as nodes from "../nodes.js";
 import type * as users from "../users.js";
 
 import type {
@@ -17,6 +21,10 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  canvases: typeof canvases;
+  generation: typeof generation;
+  http: typeof http;
+  nodes: typeof nodes;
   users: typeof users;
 }>;
 
