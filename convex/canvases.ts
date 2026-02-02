@@ -1,13 +1,18 @@
 import { v } from "convex/values";
 import { query, mutation, internalMutation } from "./_generated/server";
-import { getCurrentUserOrThrow } from "./users";
+import { getCurrentUserOrThrow, getCurrentUser } from "./users";
 import type { Id } from "./_generated/dataModel";
 
 // Get all canvases for the current user
 export const list = query({
   args: {},
   handler: async (ctx) => {
-    const user = await getCurrentUserOrThrow(ctx);
+    const user = await getCurrentUser(ctx);
+    
+    // Return empty array if user is not authenticated or not synced yet
+    if (!user) {
+      return [];
+    }
 
     const canvases = await ctx.db
       .query("canvases")

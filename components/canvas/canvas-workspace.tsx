@@ -14,6 +14,7 @@ import {
   type OnSelectionChangeFunc,
   applyNodeChanges,
   applyEdgeChanges,
+  useReactFlow,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useQuery, useMutation } from "convex/react";
@@ -22,7 +23,10 @@ import { useCanvasStore } from "@/stores/canvas-store";
 import { ImageNode } from "./image-node";
 import { EmptyCanvas } from "./empty-canvas";
 import { PromptPanel } from "@/components/generation/prompt-panel";
+import { StudioHeader } from "@/components/studio/studio-header";
+import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { getLayoutedElements } from "@/lib/layout";
+import { toast } from "sonner";
 import type { Id } from "@/convex/_generated/dataModel";
 import type { ImageNodeData } from "@/types/canvas";
 
@@ -36,6 +40,7 @@ interface CanvasWorkspaceProps {
 }
 
 export function CanvasWorkspace({ canvasId }: CanvasWorkspaceProps) {
+  const { fitView } = useReactFlow();
   const initialLayoutDone = useRef(false);
   
   const {
@@ -49,10 +54,29 @@ export function CanvasWorkspace({ canvasId }: CanvasWorkspaceProps) {
   const dbNodes = useQuery(api.nodes.listByCanvas, { canvasId });
   const updateNodePosition = useMutation(api.nodes.updatePosition);
   const updateViewport = useMutation(api.canvases.updateViewport);
+  const deleteNode = useMutation(api.nodes.remove);
 
   // React Flow state with proper types
   const [nodes, setNodes] = useState<Node<ImageNodeData>[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
+
+  // Handle node deletion
+  const handleDeleteNode = useCallback(async () => {
+    if (!selectedNodeId) return;
+    
+    try {
+      await deleteNode({ id: selectedNodeId });
+      setSelectedNodeId(null);
+      toast.success("Node deleted");
+    } catch (error) {
+      toast.error("Failed to delete node");
+    }
+  }, [selectedNodeId, deleteNode, setSelectedNodeId]);
+
+  // Keyboard shortcuts
+  useKeyboardShortcuts({
+    onDelete: handleDeleteNode,
+  });
 
   // Handle nodes change
   const onNodesChange: OnNodesChange = useCallback(
@@ -110,12 +134,18 @@ export function CanvasWorkspace({ canvasId }: CanvasWorkspaceProps) {
       );
       setNodes(layoutedNodes as Node<ImageNodeData>[]);
       setEdges(layoutedEdges);
+
+      // Fit view after layout
+      setTimeout(() => {
+        fitView({ padding: 0.2, duration: 500 });
+      }, 100);
+
       initialLayoutDone.current = true;
     } else {
       setNodes(flowNodes);
       setEdges(flowEdges);
     }
-  }, [dbNodes, selectedNodeId]);
+  }, [dbNodes, selectedNodeId, fitView]);
 
   // Handle selection change
   const onSelectionChange: OnSelectionChangeFunc = useCallback(
@@ -156,6 +186,9 @@ export function CanvasWorkspace({ canvasId }: CanvasWorkspaceProps) {
 
   return (
     <div className="relative w-full h-full">
+      {/* Header */}
+      <StudioHeader canvasId={canvasId} />
+      
       <ReactFlow
         nodes={nodes}
         edges={edges}

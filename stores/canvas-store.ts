@@ -22,6 +22,9 @@ interface CanvasState {
   togglePromptPanel: () => void;
   setPromptPanelOpen: (open: boolean) => void;
 
+  shortcutsDialogOpen: boolean;
+  setShortcutsDialogOpen: (open: boolean) => void;
+
   // Generation state
   isGenerating: boolean;
   setIsGenerating: (generating: boolean) => void;
@@ -43,6 +46,7 @@ const initialState = {
   viewport: { x: 0, y: 0, zoom: 1 },
   sidebarCollapsed: false,
   promptPanelOpen: true,
+  shortcutsDialogOpen: false,
   isGenerating: false,
   currentPrompt: "",
   currentResolution: DEFAULT_RESOLUTION as Resolution,
@@ -60,6 +64,8 @@ export const useCanvasStore = create<CanvasState>((set) => ({
 
   togglePromptPanel: () => set((s) => ({ promptPanelOpen: !s.promptPanelOpen })),
   setPromptPanelOpen: (open) => set({ promptPanelOpen: open }),
+
+  setShortcutsDialogOpen: (open) => set({ shortcutsDialogOpen: open }),
 
   setIsGenerating: (isGenerating) => set({ isGenerating }),
 

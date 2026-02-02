@@ -132,6 +132,60 @@ export const updatePosition = mutation({
   },
 });
 
+// Regenerate an existing node with a new prompt
+export const regenerate = mutation({
+  args: {
+    id: v.id("nodes"),
+    prompt: v.string(),
+    resolution: resolutionValidator,
+  },
+  handler: async (ctx, args) => {
+    const user = await getCurrentUserOrThrow(ctx);
+    const node = await ctx.db.get(args.id);
+
+    if (!node) {
+      throw new Error("Node not found");
+    }
+
+    // Verify canvas ownership
+    const canvas = await ctx.db.get(node.canvasId);
+    if (!canvas || canvas.userId !== user._id) {
+      throw new Error("Unauthorized");
+    }
+
+    // Delete old image from storage if exists
+    if (node.imageStorageId) {
+      await ctx.storage.delete(node.imageStorageId);
+    }
+
+    // Update node with new prompt and reset to pending
+    await ctx.db.patch(args.id, {
+      prompt: args.prompt,
+      resolution: args.resolution ?? node.resolution ?? "1024x1024",
+      status: "pending",
+      imageStorageId: undefined,
+      imageUrl: undefined,
+      errorMessage: undefined,
+    });
+
+    // Update canvas timestamp and title if this is the first node
+    const firstNode = await ctx.db
+      .query("nodes")
+      .withIndex("by_canvasId_createdAt", (q) => q.eq("canvasId", node.canvasId))
+      .order("asc")
+      .first();
+
+    if (firstNode?._id === args.id) {
+      const title = args.prompt.slice(0, 50) + (args.prompt.length > 50 ? "..." : "");
+      await ctx.db.patch(node.canvasId, { title, updatedAt: Date.now() });
+    } else {
+      await ctx.db.patch(node.canvasId, { updatedAt: Date.now() });
+    }
+
+    return args.id;
+  },
+});
+
 // Delete a node and its children
 export const remove = mutation({
   args: { id: v.id("nodes") },

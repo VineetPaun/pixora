@@ -16,6 +16,38 @@ export const current = query({
   },
 });
 
+// Ensure current user exists (creates if needed)
+export const ensureUser = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) {
+      throw new Error("Not authenticated");
+    }
+
+    // Check if user already exists
+    const existingUser = await ctx.db
+      .query("users")
+      .withIndex("by_clerkId", (q) => q.eq("clerkId", identity.subject))
+      .unique();
+
+    if (existingUser) {
+      return existingUser._id;
+    }
+
+    // Create new user from Clerk identity
+    const userId = await ctx.db.insert("users", {
+      clerkId: identity.subject,
+      email: identity.email ?? "",
+      name: identity.name ?? identity.nickname ?? "User",
+      imageUrl: identity.pictureUrl,
+      createdAt: Date.now(),
+    });
+
+    return userId;
+  },
+});
+
 // Get user by ID
 export const get = query({
   args: { id: v.id("users") },

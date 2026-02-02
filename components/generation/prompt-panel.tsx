@@ -7,6 +7,7 @@ import { api } from "@/convex/_generated/api";
 import { useCanvasStore } from "@/stores/canvas-store";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { Slider } from "@/components/ui/slider";
 import {
   Select,
   SelectContent,
@@ -16,6 +17,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { RESOLUTIONS, DEFAULT_RESOLUTION, type Resolution } from "@/lib/constants";
 import { calculateNewNodePosition } from "@/lib/layout";
 import { cn } from "@/lib/utils";
@@ -25,6 +32,8 @@ import type { Id } from "@/convex/_generated/dataModel";
 interface PromptPanelProps {
   canvasId: Id<"canvases">;
 }
+
+type GenerationMode = "create" | "edit" | "evolve";
 
 export function PromptPanel({ canvasId }: PromptPanelProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -40,19 +49,40 @@ export function PromptPanel({ canvasId }: PromptPanelProps) {
     setIsGenerating,
   } = useCanvasStore();
 
-  // Get data for selected node (for evolution context)
+  // Generation mode: create new, edit selected, or evolve from selected
+  const [mode, setMode] = useState<GenerationMode>("create");
+  
+  // Reference strength for variations (0-100)
+  const [referenceStrength, setReferenceStrength] = useState(50);
+
+  // Get data for selected node
   const selectedNode = useQuery(
     api.nodes.get,
     selectedNodeId ? { id: selectedNodeId } : "skip"
   );
-  
+
   // Get all nodes for position calculation
   const nodes = useQuery(api.nodes.listByCanvas, { canvasId });
 
   const createNode = useMutation(api.nodes.create);
+  const regenerateNode = useMutation(api.nodes.regenerate);
   const generateImage = useAction(api.generation.generateImage);
 
-  // Calculate position for new node
+  // Update mode based on selection
+  useEffect(() => {
+    if (selectedNodeId && selectedNode) {
+      setMode("edit");
+      // Pre-fill prompt with selected node's prompt when switching to edit mode
+      setCurrentPrompt(selectedNode.prompt);
+      if (selectedNode.resolution) {
+        setCurrentResolution(selectedNode.resolution as Resolution);
+      }
+    } else {
+      setMode("create");
+    }
+  }, [selectedNodeId, selectedNode, setCurrentPrompt, setCurrentResolution]);
+
+  // Calculate position for new node (only used in evolve mode)
   const getNewNodePosition = useCallback(() => {
     if (!nodes) return { x: 100, y: 100 };
 
@@ -67,7 +97,7 @@ export function PromptPanel({ canvasId }: PromptPanelProps) {
     return calculateNewNodePosition(parentPosition, siblingCount);
   }, [nodes, selectedNode, selectedNodeId]);
 
-  // Handle generation
+  // Handle generation based on mode
   const handleGenerate = useCallback(async () => {
     const prompt = currentPrompt.trim();
     if (!prompt) {
@@ -78,27 +108,62 @@ export function PromptPanel({ canvasId }: PromptPanelProps) {
     setIsGenerating(true);
 
     try {
-      const position = getNewNodePosition();
+      if (mode === "edit" && selectedNodeId) {
+        // Edit mode: regenerate the selected node
+        await regenerateNode({
+          id: selectedNodeId,
+          prompt,
+          resolution: currentResolution,
+        });
 
-      // Create node in database
-      const nodeId = await createNode({
-        canvasId,
-        parentNodeId: selectedNodeId || undefined,
-        prompt,
-        resolution: currentResolution,
-        position,
-      });
+        // Trigger image generation for the same node (no reference)
+        await generateImage({
+          nodeId: selectedNodeId,
+          prompt,
+        });
 
-      // Trigger image generation
-      await generateImage({
-        nodeId,
-        prompt,
-        parentPrompt: selectedNode?.prompt,
-      });
+        toast.success("Regenerating image...");
+      } else if (mode === "evolve" && selectedNodeId && selectedNode) {
+        // Evolve mode: create a child node using parent image as reference
+        const position = getNewNodePosition();
 
-      // Clear prompt
-      setCurrentPrompt("");
-      toast.success("Generation started");
+        const nodeId = await createNode({
+          canvasId,
+          parentNodeId: selectedNodeId,
+          prompt,
+          resolution: currentResolution,
+          position,
+        });
+
+        // Pass the parent's image URL as reference for the AI
+        await generateImage({
+          nodeId,
+          prompt,
+          referenceImageUrl: selectedNode.imageUrl,
+          referenceStrength,
+        });
+
+        setCurrentPrompt("");
+        toast.success("Creating variation with image reference...");
+      } else {
+        // Create mode: new standalone image
+        const position = getNewNodePosition();
+
+        const nodeId = await createNode({
+          canvasId,
+          prompt,
+          resolution: currentResolution,
+          position,
+        });
+
+        await generateImage({
+          nodeId,
+          prompt,
+        });
+
+        setCurrentPrompt("");
+        toast.success("Generation started");
+      }
     } catch (error) {
       console.error("Generation failed:", error);
       toast.error("Failed to start generation");
@@ -108,10 +173,13 @@ export function PromptPanel({ canvasId }: PromptPanelProps) {
   }, [
     currentPrompt,
     currentResolution,
+    mode,
     canvasId,
     selectedNodeId,
     selectedNode,
+    referenceStrength,
     createNode,
+    regenerateNode,
     generateImage,
     getNewNodePosition,
     setCurrentPrompt,
@@ -135,6 +203,43 @@ export function PromptPanel({ canvasId }: PromptPanelProps) {
       textareaRef.current.focus();
     }
   }, [promptPanelOpen]);
+
+  const getModeLabel = () => {
+    switch (mode) {
+      case "edit":
+        return "Edit Image";
+      case "evolve":
+        return "Create Variation";
+      default:
+        return "Generate Image";
+    }
+  };
+
+  const getPlaceholder = () => {
+    switch (mode) {
+      case "edit":
+        return "Edit the prompt to regenerate this image...";
+      case "evolve":
+        return "Describe how to modify this image (e.g., 'make it nighttime', 'add rain', 'change to watercolor style')...";
+      default:
+        return "Describe the image you want to generate...";
+    }
+  };
+
+  const getButtonLabel = () => {
+    if (isGenerating) return "Generating...";
+    switch (mode) {
+      case "edit":
+        return "Regenerate";
+      case "evolve":
+        return "Create Variation";
+      default:
+        return "Generate";
+    }
+  };
+
+  // Check if selected node has an image (required for evolve mode)
+  const canEvolve = selectedNode?.status === "completed" && selectedNode?.imageUrl;
 
   return (
     <>
@@ -165,7 +270,7 @@ export function PromptPanel({ canvasId }: PromptPanelProps) {
                   d="M12 4v16m8-8H4"
                 />
               </svg>
-              Generate Image
+              {selectedNodeId ? "Edit Image" : "Generate Image"}
             </Button>
           </motion.div>
         )}
@@ -198,12 +303,15 @@ export function PromptPanel({ canvasId }: PromptPanelProps) {
                       d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z"
                     />
                   </svg>
-                  <span className="text-sm font-medium">
-                    {selectedNodeId ? "Evolve Image" : "Generate Image"}
-                  </span>
-                  {selectedNode && (
+                  <span className="text-sm font-medium">{getModeLabel()}</span>
+                  {selectedNode && mode === "edit" && (
                     <span className="text-xs text-muted-foreground">
-                      from &quot;{selectedNode.prompt.slice(0, 30)}...&quot;
+                      (editing selected node)
+                    </span>
+                  )}
+                  {selectedNode && mode === "evolve" && (
+                    <span className="text-xs text-muted-foreground">
+                      (using selected image as reference)
                     </span>
                   )}
                 </div>
@@ -228,6 +336,71 @@ export function PromptPanel({ canvasId }: PromptPanelProps) {
                 </Button>
               </div>
 
+              {/* Mode switcher when node is selected */}
+              {selectedNodeId && (
+                <div className="px-4 pt-3 flex gap-2">
+                  <Button
+                    variant={mode === "edit" ? "default" : "outline"}
+                    size="sm"
+                    onClick={() => {
+                      setMode("edit");
+                      if (selectedNode) {
+                        setCurrentPrompt(selectedNode.prompt);
+                      }
+                    }}
+                  >
+                    <svg className="w-3 h-3 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                    </svg>
+                    Edit
+                  </Button>
+                  <TooltipProvider>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span>
+                          <Button
+                            variant={mode === "evolve" ? "default" : "outline"}
+                            size="sm"
+                            onClick={() => {
+                              setMode("evolve");
+                              setCurrentPrompt("");
+                            }}
+                            disabled={!canEvolve}
+                          >
+                            <svg className="w-3 h-3 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                            </svg>
+                            Create Variation
+                          </Button>
+                        </span>
+                      </TooltipTrigger>
+                      {!canEvolve && (
+                        <TooltipContent>
+                          <p>Requires a completed image to create variations</p>
+                        </TooltipContent>
+                      )}
+                    </Tooltip>
+                  </TooltipProvider>
+                </div>
+              )}
+
+              {/* Reference image preview for evolve mode */}
+              {mode === "evolve" && selectedNode?.imageUrl && (
+                <div className="px-4 pt-3">
+                  <div className="flex items-center gap-3 p-2 bg-muted/50 rounded-lg">
+                    <img
+                      src={selectedNode.imageUrl}
+                      alt="Reference"
+                      className="w-16 h-16 rounded-md object-cover"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-medium text-muted-foreground mb-1">Reference Image</p>
+                      <p className="text-xs text-muted-foreground/70 truncate">{selectedNode.prompt}</p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Content */}
               <div className="p-4 space-y-4">
                 {/* Prompt input */}
@@ -236,14 +409,34 @@ export function PromptPanel({ canvasId }: PromptPanelProps) {
                   value={currentPrompt}
                   onChange={(e) => setCurrentPrompt(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder={
-                    selectedNodeId
-                      ? "Describe how to evolve this image..."
-                      : "Describe the image you want to generate..."
-                  }
+                  placeholder={getPlaceholder()}
                   className="min-h-[100px] resize-none bg-background/50"
                   disabled={isGenerating}
                 />
+
+                {/* Reference strength slider for evolve mode */}
+                {mode === "evolve" && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-medium text-muted-foreground">
+                        Reference Strength
+                      </label>
+                      <span className="text-xs text-muted-foreground">{referenceStrength}%</span>
+                    </div>
+                    <Slider
+                      value={[referenceStrength]}
+                      onValueChange={([value]) => setReferenceStrength(value)}
+                      min={0}
+                      max={100}
+                      step={5}
+                      className="w-full"
+                      disabled={isGenerating}
+                    />
+                    <p className="text-[10px] text-muted-foreground/70">
+                      Lower = more creative freedom · Higher = closer to original structure
+                    </p>
+                  </div>
+                )}
 
                 {/* Controls */}
                 <div className="flex items-center justify-between gap-4">
@@ -289,7 +482,7 @@ export function PromptPanel({ canvasId }: PromptPanelProps) {
                     <Button
                       onClick={handleGenerate}
                       disabled={isGenerating || !currentPrompt.trim()}
-                      className="min-w-[120px]"
+                      className="min-w-[140px]"
                     >
                       {isGenerating ? (
                         <>
@@ -311,7 +504,7 @@ export function PromptPanel({ canvasId }: PromptPanelProps) {
                               d="M13 10V3L4 14h7v7l9-11h-7z"
                             />
                           </svg>
-                          Generate
+                          {getButtonLabel()}
                         </>
                       )}
                     </Button>
